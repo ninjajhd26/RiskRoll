@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Riskroll | Eight Dice</title>
+<meta name="description" content="Play Riskroll, a 3D eight-dice game with treasure chests and fictional play money.">
+<style>
+*{box-sizing:border-box}html,body{width:100%;margin:0;background:#0c151c;color:#fff;font-family:system-ui,sans-serif}html{scroll-behavior:smooth}
+#game-area{height:max(560px,82vh);position:relative;min-width:0}#renderCanvas{display:block;width:100%;height:100%;touch-action:none;outline:none}
+#game-info{max-width:1400px;margin:0 auto;padding:12px 16px 28px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:14px;align-items:start}
+.info-card{background:#142638;border:1px solid #456581;border-radius:12px;padding:15px;min-width:0;scroll-margin-top:10px}.info-card h2{font-size:19px;color:#f2cb64;margin:0 0 4px}.muted{color:#a9bfd0;font-size:12px}.info-card p{line-height:1.45}
+#turn-live{background:#203b48;border:1px solid #456581;padding:10px;border-radius:8px;margin:12px 0;color:#edf5f7;font-size:14px;line-height:1.45;min-height:44px}
+#turn-history{max-height:560px;overflow:auto;display:grid;gap:8px;overscroll-behavior:contain}.turn-entry{background:#0e1c28;border:1px solid #2e485e;border-radius:9px;padding:10px;line-height:1.45;font-size:13px}.turn-entry.you{border-color:#c7a35b}.turn-entry .heading{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:4px;font-weight:700}.turn-entry .win{color:#9fe7b8}.turn-entry .loss{color:#ffb1a9}.turn-entry .bonus{color:#f2cb64}.rolled-digits{display:flex;gap:5px;flex-wrap:wrap;margin:7px 0}.rolled-digits span{display:grid;place-items:center;background:#fff5dd;color:#182329;border-radius:5px;min-width:26px;height:29px;font-size:18px;font-weight:800}.stats-wrap{overflow-x:auto}.stats-table{border-collapse:collapse;width:100%;font-size:13px}.stats-table th,.stats-table td{text-align:left;padding:8px 7px;border-bottom:1px solid #2e485e;vertical-align:top;line-height:1.4}.stats-table th{color:#b7d7f1;font-size:11px;text-transform:uppercase}.stats-table td:first-child{font-weight:700;color:#f2cb64;min-width:93px}.stats-table td:last-child{white-space:nowrap;text-align:right}.example{font-size:11px;color:#a9bfd0;display:block;margin-top:4px;font-variant-numeric:tabular-nums}.jumpbar{display:flex;gap:14px;justify-content:center;align-items:center;padding:6px 12px;border-top:1px solid #314a5f}.jumpbar a{color:#f2cb64;font-size:13px;text-decoration:none}.jumpbar a:hover{text-decoration:underline}@media(max-width:800px){#game-info{grid-template-columns:1fr;padding:8px}#game-area{height:max(540px,75vh)}.info-card{padding:12px}.stats-table{font-size:12px}}
+#loading{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;background:#0c151c;color:#f2cb64;z-index:10;text-align:center;padding:24px;gap:12px}
+#loading[hidden]{display:none} #loading h1{letter-spacing:5px;margin:0} #loading p{color:#eee;max-width:450px}
+#loading button{padding:10px 20px;border-radius:8px;background:#e7c16c;border:0;font:inherit;color:#222}
+</style>
+</head>
+<body>
+<main id="game-area"><canvas id="renderCanvas" aria-label="Riskroll game" tabindex="0"></canvas></main>
+<nav class="jumpbar" aria-label="Game information"><a href="#game-area">Dice table</a><a href="#history-card">Turn history</a><a href="#statistics-card">Roll statistics &amp; rules</a></nav>
+<section id="game-info" aria-label="Game information">
+  <section id="history-card" class="info-card"><h2>Turn history</h2><div class="muted">Every player, every bet, every roll. Latest turn first.</div><div id="turn-live" aria-live="polite">Waiting for the first roll.</div><div id="turn-history"></div></section>
+  <section id="statistics-card" class="info-card"><h2>Roll statistics &amp; rules</h2><div class="muted">All eight dice count. Exact groups for named matching rolls; straights can include extra dice.</div><div class="stats-wrap"><table class="stats-table"><thead><tr><th>Roll</th><th>What it means &amp; example</th><th>Chance</th></tr></thead><tbody id="roll-stats"></tbody></table></div><p class="muted">Seven and eight of a kind are automatic jackpots, independent of the ordinary bet. Chests are also independent and pay from the bank.</p></section>
+</section>
+<div id="loading" role="status"><h1>RISKROLL</h1><p id="loadMessage">Loading the dice table...</p><button id="retry" hidden onclick="location.reload()">Try again</button></div>
+<script src="https://cdn.babylonjs.com/v9.40.0/babylon.js"></script>
+<script src="https://cdn.babylonjs.com/v9.40.0/gui/babylon.gui.min.js"></script>
+<script>
+(() => {
+'use strict';
+const canvas = document.getElementById('renderCanvas');
+const loading = document.getElementById('loading');
+try {
+    if (!window.BABYLON || !window.BABYLON.GUI) throw new Error('Could not load the game engine. Check your internet connection.');
+    if (!BABYLON.Engine.isSupported()) throw new Error('This browser does not support WebGL. Try another browser or device.');
+    const engine = new BABYLON.Engine(canvas, true, {stencil:true}, true);
+const createScene = function () {
+    const B = BABYLON;
+    const G = B.GUI;
+    const scene = new B.Scene(engine);
+    scene.clearColor = new B.Color4(0.045, 0.075, 0.10, 1);
+
+    // 1. Fixed camera, lights and dice table
+    const camera = new B.ArcRotateCamera('camera', -Math.PI/2, 0.18,
+        25, B.Vector3.Zero(), scene);
+    scene.activeCamera = camera;
+    camera.mode = B.Camera.ORTHOGRAPHIC_CAMERA;
+    const light = new B.HemisphericLight('light', new B.Vector3(0,1,0), scene);
+    light.intensity = 1.15;
+    const fill = new B.DirectionalLight('fill', new B.Vector3(-1,-2,1), scene);
+    fill.intensity = 0.35;
+
+    function mat(name, hex) {
+        const m = new B.StandardMaterial(name, scene);
+        m.diffuseColor = B.Color3.FromHexString(hex);
+        m.specularColor = new B.Color3(0.12,0.12,0.12);
+        return m;
+    }
+    const wood = mat('wood','#755334');
+    const felt = mat('felt','#215D47');
+    const ivory = mat('ivory','#FFF5DD');
+    const ink = mat('ink','#182329');
+    function box(name,w,h,d,x,y,z,m) {
+        const b = B.MeshBuilder.CreateBox(name,{width:w,height:h,depth:d},scene);
+        b.position.set(x,y,z); b.material=m; return b;
+    }
+    box('table',10.2,0.6,7.6,0,-0.36,0,wood);
+    box('felt',9.8,0.10,7.2,0,0,0,felt);
+    box('rail1',10.2,0.24,0.18,0,0.15,3.7,wood);
+    box('rail2',10.2,0.24,0.18,0,0.15,-3.7,wood);
+    box('rail3',0.18,0.24,7.2,-5.0,0.15,0,wood);
+    box('rail4',0.18,0.24,7.2,5.0,0.15,0,wood);
+
+    // Camera keeps the whole table in the middle UI column.
+    let oldW=0, oldH=0;
+    function fitCamera() {
+        const w=engine.getRenderWidth(), h=engine.getRenderHeight();
+        if(w===oldW && h===oldH) return;
+        oldW=w; oldH=h;
+        const aspect=Math.max(0.1,w/Math.max(1,h));
+        const halfW=Math.max(8.95, 7.95*aspect);
+        const halfH=halfW/aspect;
+        camera.orthoLeft=-halfW; camera.orthoRight=halfW;
+        camera.orthoTop=0.80*halfH; camera.orthoBottom=-1.20*halfH;
+    }
+    fitCamera();
+    scene.onBeforeRenderObservable.add(fitCamera);
+
+    // 2. Real 3D dice with pips on all six faces.
+    const V=(x,y,z)=>new B.Vector3(x,y,z);
+    const pipMap={1:[[0,0]],2:[[-1,-1],[1,1]],3:[[-1,-1],[0,0],[1,1]],
+        4:[[-1,-1],[-1,1],[1,-1],[1,1]],
+        5:[[-1,-1],[-1,1],[0,0],[1,-1],[1,1]],
+        6:[[-1,-1],[-1,0],[-1,1],[1,-1],[1,0],[1,1]]};
+    const faces=[
+        {n:1,normal:V(0,1,0),u:V(1,0,0),v:V(0,0,1)},
+        {n:6,normal:V(0,-1,0),u:V(1,0,0),v:V(0,0,1)},
+        {n:2,normal:V(0,0,1),u:V(1,0,0),v:V(0,1,0)},
+        {n:5,normal:V(0,0,-1),u:V(1,0,0),v:V(0,1,0)},
+        {n:3,normal:V(1,0,0),u:V(0,0,1),v:V(0,1,0)},
+        {n:4,normal:V(-1,0,0),u:V(0,0,1),v:V(0,1,0)}
+    ];
+    const rotations={1:[0,0,0],6:[Math.PI,0,0],2:[-Math.PI/2,0,0],
+        5:[Math.PI/2,0,0],3:[0,0,Math.PI/2],4:[0,0,-Math.PI/2]};
+    const diceMeshes=[], numberTiles=[];
+    const DIE_SIZE=1.72, REST_Y=0.92;
+    // Big readable numbers on the felt, just above each die.
+    // Seven shared materials: one for each face, and one for rolling.
+    const numberMats={};
+    for(const value of ['?',1,2,3,4,5,6]){
+        const texture=new B.DynamicTexture('number_'+value,{width:256,height:128},scene,false);
+        const ctx=texture.getContext();
+        ctx.fillStyle='#102921';ctx.fillRect(0,0,256,128);
+        ctx.strokeStyle='#D7AB49';ctx.lineWidth=5;ctx.strokeRect(3,3,250,122);
+        ctx.fillStyle='#FFFFFF';ctx.font='bold 108px Arial';
+        ctx.textAlign='center';ctx.textBaseline='middle';
+        ctx.fillText(String(value),128,67);
+        texture.update();
+        const m=new B.StandardMaterial('numberMat_'+value,scene);
+        m.diffuseTexture=texture;m.emissiveTexture=texture;
+        m.disableLighting=true;m.specularColor=B.Color3.Black();
+        numberMats[value]=m;
+    }
+    for(let i=0;i<8;i++) {
+        const x=(i%4-1.5)*2.32;
+        const z=(0.5-Math.floor(i/4))*3.18;
+        const die=box('die'+i,DIE_SIZE,DIE_SIZE,DIE_SIZE,x,REST_Y,z,ivory);
+        faces.forEach(f=>pipMap[f.n].forEach(([u,v],j)=>{
+            const p=B.MeshBuilder.CreateSphere('pip'+i+'_'+f.n+'_'+j,
+                {diameter:0.255,segments:12},scene);
+            p.parent=die;
+            p.position=f.normal.scale(DIE_SIZE/2+0.006).add(f.u.scale(u*0.44)).add(f.v.scale(v*0.44));
+            if(f.normal.x) p.scaling.x=0.15;
+            if(f.normal.y) p.scaling.y=0.15;
+            if(f.normal.z) p.scaling.z=0.15;
+            p.material=ink;
+        }));
+        diceMeshes.push(die);
+        const tile=B.MeshBuilder.CreateGround('readout'+i,{width:1.32,height:0.72},scene);
+        tile.position.set(x,0.065,z+1.56);
+        tile.material=numberMats['?'];
+        numberTiles.push(tile);
+    }
+    function showDice(values) {
+        diceMeshes.forEach((d,i)=>{
+            d.rotation.set(...rotations[values[i]]); d.position.y=REST_Y;
+            numberTiles[i].material=numberMats[values[i]];
+        });
+    }
+    function animateDice(values,done) {
+        numberTiles.forEach(t=>t.setEnabled(false));
+        let elapsed=0;
+        const observer=scene.onBeforeRenderObservable.add(()=>{
+            const dt=Math.min(50,engine.getDeltaTime()); elapsed+=dt;
+            diceMeshes.forEach((d,i)=>{
+                d.rotation.x+=dt*(0.009+i*0.0006);
+                d.rotation.z+=dt*(0.012+i*0.0004);
+                d.position.y=REST_Y+Math.abs(Math.sin(elapsed/110+i))*0.65;
+            });
+            if(elapsed>=900){
+                scene.onBeforeRenderObservable.remove(observer);
+                showDice(values); numberTiles.forEach(t=>t.setEnabled(true)); done();
+            }
+        });
+    }
+
+    // 3. Exact roll probabilities (all 6^8 outcomes by count pattern).
+    const TOTAL=6**8, fact=[1,1,2,6,24,120,720,5040,40320];
+    const dice=n=>Array.from({length:n},()=>1+Math.floor(Math.random()*6));
+    const counts=d=>Array.from({length:6},(_,i)=>d.filter(n=>n===i+1).length);
+    const pattern=c=>c.filter(Boolean).sort((a,b)=>b-a).join(',');
+    const hands=[
+        {name:'Sisters',test:c=>pattern(c)==='2,2,1,1,1,1'},
+        {name:'Twins',test:c=>pattern(c)==='3,2,1,1,1'},
+        {name:'Triples',test:c=>pattern(c)==='3,1,1,1,1,1'},
+        {name:'Triplets',test:c=>pattern(c)==='2,2,2,1,1'},
+        {name:'Brothers',test:c=>pattern(c).startsWith('3,3,')},
+        {name:'Four of a Kind',test:c=>Math.max(...c)===4},
+        {name:'Five of a Kind',test:c=>Math.max(...c)===5},
+        {name:'Six of a Kind',test:c=>Math.max(...c)===6},
+        {name:'Small Straight',test:c=>[0,1,2].some(i=>c.slice(i,i+4).every(n=>n>0))},
+        {name:'Regular Straight',test:c=>[0,1].some(i=>c.slice(i,i+5).every(n=>n>0))},
+        {name:'Large Straight',test:c=>c.every(n=>n>0)}
+    ];
+    const definitions=[
+        ['Exactly two pairs and four different single numbers.','1 1 2 2 3 4 5 6'],
+        ['Exactly one triple, one pair and three different singles.','1 1 1 2 2 3 4 5'],
+        ['Exactly one triple and five different singles.','1 1 1 2 3 4 5 6'],
+        ['Exactly three pairs and two different singles.','1 1 2 2 3 3 4 5'],
+        ['Two separate triples; the remaining two dice can be a pair or two different singles.','1 1 1 2 2 2 3 4'],
+        ['The most repeated number occurs exactly four times.','1 1 1 1 2 3 4 5'],
+        ['The most repeated number occurs exactly five times.','1 1 1 1 1 2 3 4'],
+        ['The most repeated number occurs exactly six times.','1 1 1 1 1 1 2 3'],
+        ['Contains any four consecutive numbers: 1–4, 2–5 or 3–6. Other dice can repeat.','1 2 3 4 4 4 6 6'],
+        ['Contains 1–5 or 2–6. Other dice can repeat.','1 2 3 4 5 5 5 5'],
+        ['Contains all six different numbers, 1–6. Other dice can repeat.','1 2 3 4 5 6 6 6']
+    ];
+    hands.forEach((h,i)=>{h.ways=0;[h.meaning,h.example]=definitions[i];});
+    function enumerate(c,left) {
+        if(c.length===5){
+            const full=[...c,left], ways=fact[8]/full.reduce((a,n)=>a*fact[n],1);
+            hands.forEach(h=>{if(h.test(full))h.ways+=ways;}); return;
+        }
+        for(let n=0;n<=left;n++)enumerate([...c,n],left-n);
+    }
+    enumerate([],8);
+    hands.forEach(h=>{h.p=h.ways/TOTAL; h.min=Math.max(1,Math.ceil(0.005/h.p));});
+    const split=(h,w)=>{const a=Math.round(w*100*h.p);return [a,w*100-a];};
+    const money=c=>'$'+(c/100).toFixed(2);
+    const signed=c=>(c>=0?'+':'−')+money(Math.abs(c));
+    const byId=id=>document.getElementById(id);
+    function renderStatistics(){
+        const rows=[...hands,
+            {name:'Seven of a Kind',meaning:'Exactly seven matching dice. Take half of each challenged opponent’s remaining money after settling the bet.',example:'6 6 6 6 6 6 6 2',p:240/TOTAL},
+            {name:'Riskroll',meaning:'All eight dice match. Take half of every other player’s remaining money after settling the bet.',example:'6 6 6 6 6 6 6 6',p:6/TOTAL}
+        ].sort((a,b)=>a.p-b.p);
+        byId('roll-stats').replaceChildren();
+        rows.forEach(h=>{
+            const row=document.createElement('tr');
+            const name=document.createElement('td');name.textContent=h.name;
+            const desc=document.createElement('td');desc.textContent=h.meaning;
+            const example=document.createElement('span');example.className='example';example.textContent='Example: '+h.example;desc.append(example);
+            const chance=document.createElement('td');chance.textContent=(100*h.p).toFixed(h.p<0.001?5:2)+'%';
+            row.append(name,desc,chance);byId('roll-stats').append(row);
+        });
+    }
+    renderStatistics();
+
+    // 4. Game state and rotating chests.
+    const types=[{name:'BRONZE',size:3,reward:500,color:'#CD9669'},
+        {name:'SILVER',size:4,reward:1500,color:'#CFDCE8'},
+        {name:'GOLD',size:5,reward:2500,color:'#F2CB64'}];
+    const MAX_ROUNDS=10;
+    let playerCount=4, players=[], selected=[], chests=[], handIndex=0;
+    let wager=5, round=1, skips=0, busy=false, finished=false;
+    let status='', lastRoll=null, turnSerial=0, currentPlayer=0;
+    const botPause=950;
+    function describeBet(i,targets,h,w){
+        const [a,b]=split(h,w);
+        return players[i].name+' vs '+targets.map(j=>players[j].name).join(' & ')+' | '+h.name+' | '+money(w*100)+' pot'+(targets.length>1?' each':'')+' | '+players[i].name+' pays '+money(a*targets.length)+' total; each opponent pays '+money(b)+'.';
+    }
+    function setLive(message){byId('turn-live').textContent=message;}
+    function recordTurn(i,targets,h,w,values,r){
+        lastRoll={name:players[i].name,values:values.slice()};
+        const entry=document.createElement('article');entry.className='turn-entry'+(i===0||targets.includes(0)?' you':'');
+        const heading=document.createElement('div');heading.className='heading';
+        const label=document.createElement('span');label.textContent='Round '+round+' · Turn '+(++turnSerial)+' · '+players[i].name;
+        const result=document.createElement('span');result.className=r.won?'win':'loss';result.textContent=r.won?'BET WON':'BET LOST';heading.append(label,result);entry.append(heading);
+        const bet=document.createElement('div');bet.textContent=describeBet(i,targets,h,w);entry.append(bet);
+        const digits=document.createElement('div');digits.className='rolled-digits';digits.setAttribute('aria-label','Roll: '+values.join(', '));
+        values.forEach(n=>{const digit=document.createElement('span');digit.textContent=n;digits.append(digit);});entry.append(digits);
+        const transfers=document.createElement('div');transfers.textContent=targets.map(j=>r.won?players[j].name+' pays '+players[i].name+' '+money(r.b):players[i].name+' pays '+players[j].name+' '+money(r.a)).join(' · ');entry.append(transfers);
+        if(r.events.length){const bonuses=document.createElement('div');bonuses.className='bonus';bonuses.textContent=r.events.join(' · ');entry.append(bonuses);}
+        const net=document.createElement('div');net.textContent=players[i].name+' net: '+signed(r.net);entry.append(net);
+        byId('turn-history').prepend(entry);
+        byId('turn-history').scrollTop=0;
+    }
+    function recordSkip(i,why){
+        const entry=document.createElement('article');entry.className='turn-entry';entry.textContent='Round '+round+' · Turn '+(++turnSerial)+' · '+players[i].name+' '+why;byId('turn-history').prepend(entry);
+    }
+    function canBet(i,targets,h,w) {
+        if(!Number.isInteger(w)||w<h.min||!targets.length||targets.length>2)return false;
+        const [a,b]=split(h,w);
+        return a>0 && players[i].cash>=a*targets.length &&
+            targets.every(j=>j!==i && players[j] && players[j].cash>=b);
+    }
+    function choices(i) {
+        const options=[];
+        players.forEach((p,j)=>{
+            if(j===i||p.cash<=0)return;
+            hands.forEach(h=>{
+                for(let w=h.min;w<=Math.max(5,h.min);w++){
+                    if(canBet(i,[j],h,w))options.push({targets:[j],h,w});
+                }
+            });
+        });
+        return options;
+    }
+    function settle(i,targets,h,w,values) {
+        const c=counts(values), [a,b]=split(h,w), won=h.test(c), before=players[i].cash;
+        targets.forEach(j=>{
+            if(won){players[i].cash+=b;players[j].cash-=b;}
+            else{players[i].cash-=a;players[j].cash+=a;}
+        });
+        const events=[];
+        const opened=chests.filter(ch=>ch.active && counts(ch.lock).every((n,k)=>c[k]>=n));
+        opened.forEach(ch=>{
+            players[i].cash+=ch.reward;
+            events.push(ch.name+' +'+money(ch.reward));
+            const waiting=chests.find(x=>!x.active);
+            ch.active=false; waiting.active=true; waiting.lock=dice(waiting.size);
+        });
+        const max=Math.max(...c);
+        if(max>=7){
+            const victims=max===8?players.map((p,j)=>j).filter(j=>j!==i):targets;
+            let reward=0;
+            victims.forEach(j=>{
+                const half=Math.floor(players[j].cash/2);
+                players[j].cash-=half;players[i].cash+=half;reward+=half;
+            });
+            events.push((max===8?'RISKROLL!':'SEVEN!')+' +'+money(reward));
+        }
+        const net=players[i].cash-before;
+        return {line:players[i].name+': '+(won?'WIN':'LOSS')+' '+signed(net),events,won,a,b,net};
+    }
+
+    // 5. One scene-bound, non-overlapping GUI grid.
+    const ui=G.AdvancedDynamicTexture.CreateFullscreenUI('RiskrollUI',true,scene);
+    ui.idealWidth=1100; ui.idealHeight=850; ui.useSmallestIdeal=true;
+    function grid(rows,cols){
+        const g=new G.Grid(); rows.forEach(x=>g.addRowDefinition(x));
+        cols.forEach(x=>g.addColumnDefinition(x)); return g;
+    }
+    function panel(parent,r,c,bg,border){
+        const p=new G.Rectangle(); p.width='96%';p.height='95%';
+        p.background=bg;p.color=border;p.cornerRadius=12;p.thickness=1;
+        p.isPointerBlocker=true;parent.addControl(p,r,c);return p;
+    }
+    function text(parent,r,c,value,size,color='#EEF4F7'){
+        const t=new G.TextBlock();t.text=value;t.fontSize=size;t.color=color;
+        t.fontFamily='Arial';t.textWrapping=true;t.paddingLeft='4px';t.paddingRight='4px';
+        parent.addControl(t,r,c);return t;
+    }
+    function button(parent,r,c,label,action,color='#30485D'){
+        const b=G.Button.CreateSimpleButton(label,label);
+        b.width='95%';b.height='85%';b.color='#F6F8FA';b.background=color;
+        b.thickness=1;b.cornerRadius=8;b.fontSize=19;b.fontFamily='Arial';
+        b.textBlock.textWrapping=true;b.onPointerUpObservable.add(action);
+        parent.addControl(b,r,c);return b;
+    }
+    function enabled(b,value){b.isEnabled=value;b.alpha=value?1:0.4;}
+    const root=grid([0.09,0.62,0.29],[1]);ui.addControl(root);
+    const header=grid([1],[0.46,0.29,0.25]);root.addControl(header,0,0);
+    text(header,0,0,'RISKROLL',34,'#F2CB64');
+    const countBtn=button(header,0,1,'Players: 4',()=>{
+        if(busy)return;playerCount=playerCount%8+1;if(playerCount===1)playerCount=2;
+        countBtn.textBlock.text='Players: '+playerCount;
+        newBtn.textBlock.text='Start '+playerCount+' players';
+    });
+    const newBtn=button(header,0,2,'New game',()=>{if(!busy)reset();});
+    const main=grid([1],[0.20,0.60,0.20]);root.addControl(main,1,0);
+    const left=panel(main,0,0,'#142638','#456581');
+    const lg=grid([0.12,0.10,...Array(8).fill(0.0975)],[1]);left.addControl(lg);
+    text(lg,0,0,'PLAYERS',23,'#B7D7F1');
+    text(lg,1,0,'Tap 1 or 2 bots',14,'#A5BDD0');
+    const playerButtons=Array.from({length:8},(_,i)=>button(lg,i+2,0,'',()=>{
+        if(busy||finished||i===0||!players[i]||players[i].cash<=0)return;
+        if(selected.includes(i))selected=selected.filter(j=>j!==i);
+        else if(selected.length<2)selected.push(i);
+        else selected=[selected[1],i];
+        refresh();
+    }));
+    // Center intentionally has no covering rectangle. The 3D table is here.
+    const cg=grid([0.10,0.80,0.10],[1]);main.addControl(cg,0,1);
+    const roundText=text(cg,0,0,'',20,'#BCD6C7');
+    const rolledText=text(cg,2,0,'',26,'#F2CB64');
+    const right=panel(main,0,2,'#29251E','#9D8350');
+    const rg=grid([0.10,0.20,0.20,0.20,0.30],[1]);right.addControl(rg);
+    text(rg,0,0,'CHESTS',21,'#F2CB64');
+    const chestCards=types.map((ch,i)=>{
+        const p=panel(rg,i+1,0,'#1A2027',ch.color);
+        const g=grid([0.40,0.32,0.28],[1]);p.addControl(g);
+        text(g,0,0,ch.name+' '+money(ch.reward),17,ch.color);
+        return {panel:p,lock:text(g,1,0,'',19),state:text(g,2,0,'',14,'#B8C5CC')};
+    });
+    const lastPanel=panel(rg,4,0,'#102921','#D7AB49');
+    const lastGrid=grid([0.26,0.25,0.49],[1]);lastPanel.addControl(lastGrid);
+    text(lastGrid,0,0,'LAST ROLL',18,'#F2CB64');
+    const lastName=text(lastGrid,1,0,'No rolls yet',15,'#B8E6CA');
+    const lastDigits=text(lastGrid,2,0,'—',25,'#FFFFFF');
+    const bottom=panel(root,2,0,'#172535','#456581');
+    const bg=grid([0.25,0.23,0.24,0.28],[1]);bottom.addControl(bg);
+    const quote=grid([1],[0.40,0.30,0.30]);bg.addControl(quote,0,0);
+    const handText=text(quote,0,0,'',20,'#F2CB64');
+    const payText=text(quote,0,1,'',18);
+    const oppText=text(quote,0,2,'',18);
+    const controls=grid([1],[0.26,0.26,0.24,0.24]);bg.addControl(controls,1,0);
+    function changeHand(n){
+        if(busy||finished)return;handIndex=(handIndex+n+hands.length)%hands.length;
+        wager=Math.max(wager,hands[handIndex].min);refresh();
+    }
+    const prev=button(controls,0,0,'< Roll',()=>changeHand(-1));
+    const next=button(controls,0,1,'Roll >',()=>changeHand(1));
+    const minus=button(controls,0,2,'- $1',()=>{
+        if(!busy&&!finished){wager=Math.max(hands[handIndex].min,wager-1);refresh();}
+    },'#704045');
+    const plus=button(controls,0,3,'+ $1',()=>{
+        if(!busy&&!finished){wager=Math.min(10000,wager+1);refresh();}
+    },'#286049');
+    const actions=grid([1],[0.70,0.30]);bg.addControl(actions,2,0);
+    const rollBtn=button(actions,0,0,'ROLL 8 DICE',play,'#D7AB49');
+    rollBtn.textBlock.color='#241C0D';rollBtn.fontSize=25;
+    const skipBtn=button(actions,0,1,'Skip',()=>{
+        if(busy||finished||(skips>=2&&choices(0).length))return;
+        skips++;status='You skipped.';recordSkip(0,'skipped.');busy=true;botRound(1);
+    });
+    const resultText=text(bg,3,0,'',15,'#B8E6CA');
+
+    // 6. Turn handling and display updates.
+    function refresh(){
+        playerButtons.forEach((b,i)=>{
+            b.isVisible=i<players.length;if(!b.isVisible)return;
+            const p=players[i];b.textBlock.text=(selected.includes(i)?'✓ ':'')+p.name+'  '+money(p.cash);
+            b.background=busy&&i===currentPlayer?'#9A6C26':i===0?'#204B3D':selected.includes(i)?'#7A602A':'#263D51';
+            enabled(b,i!==0&&!busy&&!finished&&p.cash>0);
+            if(i===0||busy&&i===currentPlayer)b.alpha=1;
+        });
+        chestCards.forEach((card,i)=>{
+            const ch=chests[i];card.lock.text=ch.active?ch.lock.join('  '):'--';
+            card.state.text=ch.active?'ACTIVE':'WAITING';card.panel.alpha=ch.active?1:0.55;
+        });
+        roundText.text=finished?'GAME OVER':'Round '+Math.min(round,MAX_ROUNDS)+' / '+MAX_ROUNDS+' · '+(busy?(currentPlayer===0?'Your':players[currentPlayer].name+'’s'):'Your')+' turn';
+        lastName.text=lastRoll?lastRoll.name:'No rolls yet';
+        lastDigits.text=lastRoll?lastRoll.values.slice(0,4).join('  ')+'\n'+lastRoll.values.slice(4).join('  '):'—';
+        const h=hands[handIndex], [a,b]=split(h,wager);
+        handText.text=h.name+'\n$'+wager+' pot | '+(100*h.p).toFixed(1)+'%';
+        payText.text='You pay\n'+money(a*selected.length);
+        oppText.text='Each bot pays\n'+money(b);
+        const valid=canBet(0,selected,h,wager);
+        enabled(rollBtn,!busy&&!finished&&valid);
+        enabled(skipBtn,!busy&&!finished&&(skips<2||choices(0).length===0));
+        skipBtn.textBlock.text='Skip ('+Math.max(0,2-skips)+')';
+        [prev,next,minus,plus].forEach(b=>enabled(b,!busy&&!finished));
+        enabled(countBtn,!busy);enabled(newBtn,!busy);
+        resultText.text=status+(!busy&&!finished&&!valid?'\nSelect an affordable bet and opponent.':'');
+    }
+    function endIfNeeded(){
+        if(round>MAX_ROUNDS||players.filter(p=>p.cash>0).length<=1){
+            finished=true;
+            const high=Math.max(...players.map(p=>p.cash));
+            const winners=players.filter(p=>p.cash===high).map(p=>p.name);
+            status=winners.join(' & ')+(winners.length>1?' tie at ':' wins with ')+money(high)+'!';
+        }
+    }
+    function botRound(i){
+        if(i>=players.length||players.filter(p=>p.cash>0).length<=1){
+            round++;selected=selected.filter(j=>players[j].cash>0);
+            if(!selected.length){const j=players.findIndex((p,k)=>k>0&&p.cash>0);if(j>0)selected=[j];}
+            busy=false;currentPlayer=0;endIfNeeded();
+            if(!finished)status='Your turn! Choose a roll and opponent.';
+            setLive(status);refresh();return;
+        }
+        if(players[i].cash<=0){botRound(i+1);return;}
+        currentPlayer=i;
+        const opts=choices(i); // Includes index 0 (You) as a normal opponent.
+        if(!opts.length){recordSkip(i,'has no affordable bet.');botRound(i+1);return;}
+        // Choose uniformly among eligible opponents, including the human.
+        const possibleTargets=[...new Set(opts.map(o=>o.targets[0]))];
+        const j=possibleTargets[Math.floor(Math.random()*possibleTargets.length)];
+        const available=opts.filter(o=>o.targets[0]===j);
+        const opt=available[Math.floor(Math.random()*available.length)];
+        status=describeBet(i,opt.targets,opt.h,opt.w)+(j===0?' YOU are being challenged!':'');
+        setLive(status);rolledText.text='Rolling...';refresh();
+        const values=dice(8);
+        animateDice(values,()=>{
+            const r=settle(i,opt.targets,opt.h,opt.w,values);
+            recordTurn(i,opt.targets,opt.h,opt.w,values,r);
+            rolledText.text=values.join('  ·  ');
+            status=r.line+(r.events.length?' | '+r.events.join(' | '):'');
+            setLive(describeBet(i,opt.targets,opt.h,opt.w)+' '+status);refresh();
+            setTimeout(()=>botRound(i+1),botPause);
+        });
+    }
+    function play(){
+        const h=hands[handIndex];
+        if(busy||finished||!canBet(0,selected,h,wager))return;
+        busy=true;currentPlayer=0;skips=0;const amount=wager,targets=selected.slice();
+        status=describeBet(0,targets,h,amount);setLive(status);rolledText.text='Rolling...';refresh();
+        const values=dice(8);
+        animateDice(values,()=>{
+            const r=settle(0,targets,h,amount,values);
+            recordTurn(0,targets,h,amount,values,r);
+            rolledText.text=values.join('  ·  ');
+            status=r.line+(r.events.length?' | '+r.events.join(' | '):'');
+            setLive(describeBet(0,targets,h,amount)+' '+status);refresh();
+            setTimeout(()=>botRound(1),botPause);
+        });
+    }
+    function reset(){
+        players=Array.from({length:playerCount},(_,i)=>({name:i===0?'You':'Bot '+i,cash:10000}));
+        selected=[1];chests=types.map((t,i)=>({...t,active:i<2,lock:dice(t.size)}));
+        handIndex=0;wager=5;round=1;skips=0;busy=false;finished=false;lastRoll=null;turnSerial=0;currentPlayer=0;byId('turn-history').replaceChildren();setLive('Waiting for the first roll.');
+        status='Choose your roll and tap up to two bots.';
+        rolledText.text='Ready to roll';showDice([1,2,3,4,5,6,1,2]);
+        newBtn.textBlock.text='New game';refresh();
+    }
+    reset();
+    return scene;
+};
+
+    const scene = createScene();
+    engine.runRenderLoop(() => scene.render());
+    window.addEventListener('resize', () => engine.resize());
+    scene.executeWhenReady(() => { loading.hidden = true; engine.resize(); });
+} catch (error) {
+    console.error(error);
+    document.getElementById('loadMessage').textContent = 'Could not start Riskroll: ' + error.message;
+    document.getElementById('retry').hidden = false;
+}
+})();
+</script>
+</body>
+</html>
