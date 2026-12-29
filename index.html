@@ -23,9 +23,9 @@
 <nav class="jumpbar" aria-label="Game information"><a href="#game-area">Dice table</a><a href="#history-card">Turn history</a><a href="#statistics-card">Roll statistics &amp; rules</a></nav>
 <section id="game-info" aria-label="Game information">
   <section id="history-card" class="info-card"><h2>Turn history</h2><div class="muted">Every player, every bet, every roll. Latest turn first.</div><div id="turn-live" aria-live="polite">Waiting for the first roll.</div><div id="turn-history"></div></section>
-  <section id="statistics-card" class="info-card"><h2>Roll statistics &amp; rules</h2><div class="muted">All eight dice count. Exact groups for named matching rolls; straights can include extra dice.</div><div class="stats-wrap"><table class="stats-table"><thead><tr><th>Roll</th><th>What it means &amp; example</th><th>Chance</th><th>Min. pot</th></tr></thead><tbody id="roll-stats"></tbody></table></div><p class="muted">Seven and eight of a kind are automatic jackpots, independent of the ordinary bet. Chests are also independent and pay from the bank.</p><p class="muted">Avalanche: minimum pots rise $0.50 every round from round 6, and $0.625 every round from round 11. Cumulative increases are rounded to the nearest cent. If no legal affordable wager remains, the richest player wins. OG keeps its ten-round limit.</p></section>
+  <section id="statistics-card" class="info-card"><h2>Roll statistics &amp; rules</h2><div class="muted">All eight dice count. Exact groups for named matching rolls; straights can include extra dice.</div><div class="stats-wrap"><table class="stats-table"><thead><tr><th>Roll</th><th>What it means &amp; example</th><th>Chance</th><th>Min. pot</th></tr></thead><tbody id="roll-stats"></tbody></table></div><p class="muted">Seven and eight of a kind are automatic jackpots, independent of the ordinary bet. Chests are also independent and pay from the bank.</p><p class="muted">Avalanche: minimum pots rise $0.50 every round from round 6. Starting in round 11, the previous round’s increase grows by 25% each round. Cumulative increases are rounded to the nearest cent. Taxes are collected from every player at the start of rounds 20, 25, 30 and every fifth round thereafter, starting at 5% of their current balance and increasing by 5 percentage points per collection (maximum 100%). Taxes go to the bank. Gold disappears in round 25, Silver in round 35, and Bronze in round 45. Every tenth round from round 30, each remaining player pays $50 to the bank (or their remaining balance if less). Starting round 50 and every 15 rounds after, the poorest remaining player is eliminated; ties are randomly broken. Taxes are applied first, then the $50 fee, then scheduled elimination. If no wagers are affordable, advance rounds to continue the events. The last solvent player wins; if everyone goes bankrupt together, the game is a draw. OG keeps its ten-round limit and none of these events.</p><div id="avalanche-events" hidden><h2>Avalanche event countdown</h2><div id="event-notice" style="line-height:1.7;color:#bde8ff"></div></div></section>
 </section>
-<div id="mode-menu" role="dialog" aria-modal="true" aria-label="Choose a RiskRoll game"><div class="mode-shell"><h1>RISKROLL</h1><p>Choose your game mode</p><div class="mode-options"><button class="mode-card" id="mode-og"><strong>RiskRoll OG</strong><span>The original game. Ten rounds, fixed minimum pots, and treasure chests. Richest player wins.</span><span class="mode-start">Play OG →</span></button><button class="mode-card avalanche" id="mode-avalanche"><strong>RiskRoll Avalanche</strong><span>No round limit. Every round from round 6 raises all minimum pots by $0.50. From round 11, the growth rate rises by 25% to $0.625 per round.</span><span class="mode-start">Play Avalanche →</span></button></div><small>Fictional play money only. No cash value.</small></div></div>
+<div id="mode-menu" role="dialog" aria-modal="true" aria-label="Choose a RiskRoll game"><div class="mode-shell"><h1>RISKROLL</h1><p>Choose your game mode</p><div class="mode-options"><button class="mode-card" id="mode-og"><strong>RiskRoll OG</strong><span>The original game. Ten rounds, fixed minimum pots, and treasure chests. Richest player wins.</span><span class="mode-start">Play OG →</span></button><button class="mode-card avalanche" id="mode-avalanche"><strong>RiskRoll Avalanche</strong><span>No round limit. Minimum pots rise by $0.50 per round from round 6. From round 11 the increase itself grows by 25% each round. Taxes start at round 20. Chests disappear from round 25, $50 fees begin at round 30, and the poorest player is eliminated from round 50.</span><span class="mode-start">Play Avalanche →</span></button></div><small>Fictional play money only. No cash value.</small></div></div>
 <div id="loading" role="status"><h1>RISKROLL</h1><p id="loadMessage">Loading the dice table...</p><button id="retry" hidden onclick="location.reload()">Try again</button></div>
 <script src="https://cdn.babylonjs.com/v9.40.0/babylon.js"></script>
 <script src="https://cdn.babylonjs.com/v9.40.0/gui/babylon.gui.min.js"></script>
@@ -238,9 +238,78 @@ const createScene = function () {
     let playerCount=4, players=[], selected=[], chests=[], handIndex=0;
     let wager=500, round=1, skips=0, busy=false, finished=false;
     let mode='og';
-    // All currency is integer cents. Compute cumulative growth in half-cents,
-    // rounding only the displayed/payable minimum, not each increment.
-    function growth(r=round){return mode==='avalanche'?Math.round((100*Math.max(0,Math.min(r,10)-5)+125*Math.max(0,r-10))/2):0;}
+    // Currency is integer cents; cumulative growth is rounded only at the end.
+    function growth(r=round){
+        if(mode!=='avalanche'||r<=5)return 0;
+        if(r<=10)return 50*(r-5);
+        // 250 cents accumulated by round 10, then increments of
+        // 62.5, 78.125, 97.65625 cents, etc. (geometric sum).
+        return Math.min(Number.MAX_SAFE_INTEGER-10000,Math.round(250*Math.pow(1.25,r-10)));
+    }
+    let lastTaxRound=0, lastEventRound=0;
+    function taxRate(r){return r<20?0:Math.min(100,5*(1+Math.floor((r-20)/5)));}
+    function taxNotice(){
+        if(mode!=='avalanche')return '';
+        const next=round<20?20:20+5*(1+Math.floor((round-20)/5));
+        return 'Next tax: '+taxRate(next)+'% in R'+next;
+    }
+    function eventLog(msg){
+        const entry=document.createElement('article');entry.className='turn-entry';
+        const line=document.createElement('div');line.className='bonus';line.textContent=msg;
+        entry.append(line);byId('turn-history').prepend(entry);byId('turn-history').scrollTop=0;
+        return msg;
+    }
+    function eventNotice(){
+        const nextChest=[[25,'Gold'],[35,'Silver'],[45,'Bronze']].find(([r])=>r>round);
+        const nextFee=round<30?30:30+10*(1+Math.floor((round-30)/10));
+        const nextCut=round<50?50:50+15*(1+Math.floor((round-50)/15));
+        return [taxNotice(),nextChest?'Next chest removal: '+nextChest[1]+' in R'+nextChest[0]:'All chests permanently removed',
+            'Next $50 bank fee: R'+nextFee,'Next poorest-player elimination: R'+nextCut];
+    }
+    function collectTax(){
+        if(mode!=='avalanche'||round<20||(round-20)%5!==0||lastTaxRound===round)return '';
+        lastTaxRound=round;
+        const rate=taxRate(round), payments=[];
+        players.filter(p=>p.cash>0&&!p.eliminated).forEach(p=>{
+            const fee=Math.min(p.cash,Math.round(p.cash*rate/100));
+            p.cash-=fee;
+            payments.push(p.name+' '+money(fee));
+        });
+        const msg='Round '+round+' TAX ('+rate+'%): '+payments.join(' · ');
+        return eventLog(msg);
+    }
+    function collectRoundEvents(){
+        if(mode!=='avalanche'||lastEventRound===round)return '';
+        lastEventRound=round;
+        const events=[];
+        const tax=collectTax();if(tax)events.push(tax);
+        const removal={25:'GOLD',35:'SILVER',45:'BRONZE'}[round];
+        if(removal){
+            const ch=chests.find(c=>c.name===removal);
+            ch.removed=true;ch.active=false;
+            chests.filter(c=>!c.removed&&!c.active).forEach(c=>{c.active=true;c.lock=dice(c.size);});
+            events.push(eventLog('Round '+round+' · '+removal+' chest permanently removed!'));
+        }
+        if(round>=30&&(round-30)%10===0){
+            const payments=[];
+            players.filter(p=>p.cash>0&&!p.eliminated).forEach(p=>{
+                const fee=Math.min(5000,p.cash);p.cash-=fee;
+                payments.push(p.name+' '+money(fee));
+            });
+            events.push(eventLog('Round '+round+' · $50 BANK FEE: '+(payments.join(' · ')||'No solvent players')));
+        }
+        if(round>=50&&(round-50)%15===0){
+            const alive=players.filter(p=>p.cash>0&&!p.eliminated);
+            if(alive.length>1){
+                const low=Math.min(...alive.map(p=>p.cash));
+                const tied=alive.filter(p=>p.cash===low);
+                const loser=tied[Math.floor(Math.random()*tied.length)];
+                loser.eliminated=true;loser.cash=0;
+                events.push(eventLog('Round '+round+' · '+loser.name+' ELIMINATED as poorest player. '+money(low)+' goes to the bank.'+(tied.length>1?' Tie broken randomly.':'')));
+            }
+        }
+        return events.join(' | ');
+    }
     function minPot(h){return h.min+growth();}
     function stepSize(){return mode==='avalanche'?50:100;}
     function modeName(){return mode==='avalanche'?'RiskRoll Avalanche':'RiskRoll OG';}
@@ -270,10 +339,10 @@ const createScene = function () {
         const entry=document.createElement('article');entry.className='turn-entry';entry.textContent='Round '+round+' · Turn '+(++turnSerial)+' · '+players[i].name+' '+why;byId('turn-history').prepend(entry);
     }
     function canBet(i,targets,h,w) {
-        if(!Number.isSafeInteger(w)||w<minPot(h)||(mode==='og'&&w%100!==0)||!targets.length||targets.length>2)return false;
+        if(!players[i]||players[i].cash<=0||players[i].eliminated||!Number.isSafeInteger(w)||w<minPot(h)||(mode==='og'&&w%100!==0)||!targets.length||targets.length>2)return false;
         const [a,b]=split(h,w);
         return a>0 && players[i].cash>=a*targets.length &&
-            targets.every(j=>j!==i && players[j] && players[j].cash>=b);
+            targets.every(j=>j!==i && players[j] && players[j].cash>0 && !players[j].eliminated && players[j].cash>=b);
     }
     function choices(i) {
         const options=[];
@@ -281,6 +350,7 @@ const createScene = function () {
             if(j===i||p.cash<=0)return;
             hands.forEach(h=>{
                 const min=minPot(h);
+                if(!Number.isSafeInteger(min)||min>players[i].cash+p.cash)return;
                 for(let w=min;w<=(mode==='og'?Math.max(500,min):Math.max(500,min+4*stepSize()));w+=stepSize()){
                     if(canBet(i,[j],h,w))options.push({targets:[j],h,w});
                 }
@@ -295,12 +365,13 @@ const createScene = function () {
             else{players[i].cash-=a;players[j].cash+=a;}
         });
         const events=[];
-        const opened=chests.filter(ch=>ch.active && counts(ch.lock).every((n,k)=>c[k]>=n));
+        const opened=chests.filter(ch=>!ch.removed && ch.active && counts(ch.lock).every((n,k)=>c[k]>=n));
         opened.forEach(ch=>{
             players[i].cash+=ch.reward;
             events.push(ch.name+' +'+money(ch.reward));
-            const waiting=chests.find(x=>!x.active);
-            ch.active=false; waiting.active=true; waiting.lock=dice(waiting.size);
+            const waiting=chests.find(x=>!x.removed&&!x.active);
+            if(waiting){ch.active=false; waiting.active=true; waiting.lock=dice(waiting.size);}
+            else {ch.lock=dice(ch.size);}
         });
         const max=Math.max(...c);
         if(max>=7){
@@ -408,7 +479,8 @@ const createScene = function () {
     rollBtn.textBlock.color='#241C0D';rollBtn.fontSize=25;
     const skipBtn=button(actions,0,1,'Skip',()=>{
         if(busy||finished||(skips>=2&&choices(0).length))return;
-        skips++;status='You skipped.';recordSkip(0,'skipped.');busy=true;botRound(1);
+        const forced=mode==='avalanche'&&!choices(0).length;
+        if(!forced)skips++;status=forced?'No affordable wager. Advancing round.':'You skipped.';recordSkip(0,forced?'has no affordable bet.':'skipped.');busy=true;botRound(1);
     });
     const resultText=text(bg,3,0,'',15,'#B8E6CA');
 
@@ -416,17 +488,21 @@ const createScene = function () {
     function refresh(){
         playerButtons.forEach((b,i)=>{
             b.isVisible=i<players.length;if(!b.isVisible)return;
-            const p=players[i];b.textBlock.text=(selected.includes(i)?'✓ ':'')+p.name+'  '+money(p.cash);
+            const p=players[i];b.textBlock.text=(selected.includes(i)?'✓ ':'')+p.name+'  '+(p.cash<=0?'OUT':money(p.cash));
             b.background=busy&&i===currentPlayer?'#9A6C26':i===0?'#204B3D':selected.includes(i)?'#7A602A':'#263D51';
             enabled(b,i!==0&&!busy&&!finished&&p.cash>0);
             if(i===0||busy&&i===currentPlayer)b.alpha=1;
         });
         chestCards.forEach((card,i)=>{
             const ch=chests[i];card.lock.text=ch.active?ch.lock.join('  '):'--';
-            card.state.text=ch.active?'ACTIVE':'WAITING';card.panel.alpha=ch.active?1:0.55;
+            card.state.text=ch.removed?'REMOVED':ch.active?'ACTIVE':'WAITING';card.panel.alpha=ch.removed?0.35:ch.active?1:0.55;
         });
         modeTitle.text=modeName().toUpperCase();
         roundText.text=finished?'GAME OVER':'Round '+(mode==='og'?Math.min(round,MAX_ROUNDS)+' / '+MAX_ROUNDS:round+' · No limit')+' · '+(busy?(currentPlayer===0?'Your':players[currentPlayer].name+'’s'):'Your')+' turn';
+        roundText.fontSize=mode==='avalanche'?16:20;
+        if(mode==='avalanche'&&!finished)roundText.text+='\n'+taxNotice();
+        byId('avalanche-events').hidden=mode!=='avalanche';
+        byId('event-notice').textContent=finished?'Game finished.':eventNotice().join(' | ');
         lastName.text=lastRoll?lastRoll.name:'No rolls yet';
         lastDigits.text=lastRoll?lastRoll.values.slice(0,4).join('  ')+'\n'+lastRoll.values.slice(4).join('  '):'—';
         const h=hands[handIndex], [a,b]=split(h,wager);
@@ -437,26 +513,30 @@ const createScene = function () {
         const valid=canBet(0,selected,h,wager);
         enabled(rollBtn,!busy&&!finished&&valid);
         enabled(skipBtn,!busy&&!finished&&(skips<2||choices(0).length===0));
-        skipBtn.textBlock.text='Skip ('+Math.max(0,2-skips)+')';
+        skipBtn.textBlock.text=mode==='avalanche'&&choices(0).length===0?'Advance round':'Skip ('+Math.max(0,2-skips)+')';
         [prev,next,minus,plus].forEach(b=>enabled(b,!busy&&!finished));
         enabled(countBtn,!busy);enabled(newBtn,!busy);enabled(modeBtn,!busy);
         resultText.text=status+(!busy&&!finished&&!valid?'\nSelect an affordable bet and opponent.':'');
     }
     function endIfNeeded(){
-        const noBets=mode==='avalanche'&&!players.some((p,i)=>p.cash>0&&choices(i).length);
-        if((mode==='og'&&round>MAX_ROUNDS)||players.filter(p=>p.cash>0).length<=1||noBets){
+        const alive=players.filter(p=>p.cash>0);
+        if((mode==='og'&&round>MAX_ROUNDS)||alive.length<=1){
             finished=true;
-            const high=Math.max(...players.map(p=>p.cash));
-            const winners=players.filter(p=>p.cash===high).map(p=>p.name);
-            status=(noBets?'No affordable bets remain. ':'')+winners.join(' & ')+(winners.length>1?' tie at ':' wins with ')+money(high)+'!';
+            if(!alive.length){status='Game over: everyone went bankrupt. Draw!';return;}
+            const high=Math.max(...alive.map(p=>p.cash));
+            const winners=alive.filter(p=>p.cash===high).map(p=>p.name);
+            status=winners.join(' & ')+(winners.length>1?' tie at ':' wins with ')+money(high)+'!';
         }
     }
     function botRound(i){
         if(i>=players.length||players.filter(p=>p.cash>0).length<=1){
-            round++;wager=Math.max(wager,minPot(hands[handIndex]));renderStatistics();selected=selected.filter(j=>players[j].cash>0);
+            if(players.filter(p=>p.cash>0).length<=1){busy=false;currentPlayer=0;endIfNeeded();setLive(status);refresh();return;}
+            round++;const taxMessage=collectRoundEvents();wager=Math.max(wager,minPot(hands[handIndex]));renderStatistics();selected=selected.filter(j=>players[j].cash>0);
             if(!selected.length){const j=players.findIndex((p,k)=>k>0&&p.cash>0);if(j>0)selected=[j];}
             busy=false;currentPlayer=0;endIfNeeded();
             if(!finished)status='Your turn! '+(mode==='avalanche'&&round>=6?'Minimum pots are now '+money(growth())+' above OG. ':'')+'Choose a roll and opponent.';
+            if(!finished&&mode==='avalanche'&&!choices(0).length)status='No affordable wager for you. Press Advance round to continue.';
+            if(taxMessage)status=taxMessage+' | '+status;
             setLive(status);refresh();return;
         }
         if(players[i].cash<=0){botRound(i+1);return;}
@@ -497,8 +577,8 @@ const createScene = function () {
     }
     function reset(){
         players=Array.from({length:playerCount},(_,i)=>({name:i===0?'You':'Bot '+i,cash:10000}));
-        selected=[1];chests=types.map((t,i)=>({...t,active:i<2,lock:dice(t.size)}));
-        handIndex=0;wager=500;round=1;skips=0;busy=false;finished=false;lastRoll=null;turnSerial=0;currentPlayer=0;byId('turn-history').replaceChildren();setLive('Waiting for the first roll.');
+        selected=[1];chests=types.map((t,i)=>({...t,active:i<2,removed:false,lock:dice(t.size)}));
+        handIndex=0;wager=500;round=1;lastTaxRound=0;lastEventRound=0;skips=0;busy=false;finished=false;lastRoll=null;turnSerial=0;currentPlayer=0;byId('turn-history').replaceChildren();setLive('Waiting for the first roll.');
         status='Choose your roll and tap up to two bots.';
         rolledText.text='Ready to roll';showDice([1,2,3,4,5,6,1,2]);
         newBtn.textBlock.text='New game';renderStatistics();refresh();
